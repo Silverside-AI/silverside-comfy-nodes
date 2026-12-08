@@ -32,7 +32,7 @@
  },
  "video_extend": {
   "from": "nastyakolykhan-sudo/ComfyUI-VideoExtend",
-  "commit": "b4baba7",
+  "commit": "cd20e7e",
   "web": []
  },
  "video_reframe": {
