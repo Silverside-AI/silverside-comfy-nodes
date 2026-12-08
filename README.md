@@ -12,7 +12,7 @@ it from git. It holds node code only: no workflows, examples, manuals or test ha
 | `product_label_refinement` | 37: label refinement, stills and video | ComfyUI-ProductLabelRefinement @ 93b7fed |
 | `video_extend` | 9: edge frames, segments and images (optional 16:9 / 9:16 padding), join (speed matching), seam repair, auto resolution, edge motion, opening guide | ComfyUI-VideoExtend @ b4baba7 |
 | `video_reframe` | 7: crop to ratio, outpaint canvas, paste back (video and image), retime | ComfyUI-VideoReframe @ 9db0438 |
-| `video_trimmer` | 10: trim, scene split and join, scene gate, video info | ComfyUI-VideoTrimmer @ 1c80a6f |
+| `video_trimmer` | 10: trim, scene split and join, scene gate, video info | ComfyUI-VideoTrimmer @ 27a0db6 |
 
 **Every part is a mirror of a pinned commit of its source repo** (`packs.json` records repo and commit), minus
 workflows, examples, READMEs, tools and tests (`scripts/sync_part.py` strips them). Development happens in the source
