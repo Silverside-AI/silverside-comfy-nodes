@@ -158,10 +158,13 @@ class VideoExtendJoin:
                                            "never more than the footage allows: give the model extra seconds to "
                                            "speed up into. The parts' sound is not retimed."}),
                 "frame_interpolation": ("BOOLEAN", {"default": False,
-                                        "tooltip": "A part made at another frame rate than the source (24 fps "
-                                                   "footage in a 30 fps clip) gets its in-between frames from optical "
-                                                   "flow instead of repeated frames (the nearest real frame where the "
-                                                   "motion is too fast). Off = frames picked by time."}),
+                                        "tooltip": "Even motion in the parts: a part made at another frame rate "
+                                                   "than the source (24 fps footage in a 30 fps clip) gets its "
+                                                   "in-between frames from optical flow instead of repeated or "
+                                                   "skipped frames, and frames a model held (a freeze, then a jump) "
+                                                   "are rebuilt from the frames around them. The nearest real frame "
+                                                   "is used only across a cut inside a part. Off = frames picked by "
+                                                   "time."}),
             },
         }
 
