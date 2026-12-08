@@ -233,11 +233,14 @@ def _cover(a, W, H):
     return np.asarray(im)[y:y + H, x:x + W]
 
 
-def _part_plan(path, fps_out, drop_first, drop_last, max_seconds, keep="start", rate=1.0, hold_start=0, hold_end=0):
+def _part_plan(path, fps_out, drop_first, drop_last, max_seconds, keep="start", rate=1.0, hold_start=0, hold_end=0,
+               interp=False):
     """Which frames of a part are kept, and which of them land on each output frame (matched by time).
     When max_seconds cuts the part, keep="start" keeps its beginning, keep="end" its end (a part before the source).
     rate: playback speed (1 = as generated); the first hold_start / last hold_end output frames stay at 1 (a copy that
-    is dissolved with the piece next to it). With a rate, picks are fractional positions (blended in _part_frames)."""
+    is dissolved with the piece next to it). With a rate, picks are fractional positions (blended in _part_frames).
+    interp: when the part's frame rate differs from the output's, picks are fractional positions too, and
+    _part_frames makes those frames from optical flow instead of repeating frames (24 fps footage in a 30 fps clip)."""
     p = probe(path)
     n = p["frames"]
     lo, hi = min(drop_first, n - 1), max(min(drop_first, n - 1) + 1, n - drop_last)
@@ -250,9 +253,15 @@ def _part_plan(path, fps_out, drop_first, drop_last, max_seconds, keep="start", 
         if max_seconds and dur > max_seconds:
             dur = max_seconds
         m = max(1, int(round(dur * float(fps_out))))
-        picks = [min(lo + kept - 1, lo + int(math.floor(j * ratio + 1e-6))) for j in range(m)]
+        if interp and abs(ratio - 1.0) > INTERP_MIN_DIFF:
+            picks = [min(float(lo + kept - 1), lo + j * ratio) for j in range(m)]
+            if keep == "end":   # the frame next to the source (the part's last) lands exactly on a real frame
+                off = (lo + kept - 1) - picks[-1]
+                picks = [min(float(lo + kept - 1), x + off) for x in picks]
+        else:
+            picks = [min(lo + kept - 1, lo + int(math.floor(j * ratio + 1e-6))) for j in range(m)]
         return {"path": path, "probe": p, "lo": lo, "kept": kept, "picks": picks, "seconds": m / float(fps_out),
-                "rate": 1.0}
+                "rate": 1.0, "interp": bool(interp)}
     # positions measured from the end that is kept (the start for keep="start", the end for keep="end")
     span = (hi - lo) - 1
     pos, j = [], 0
@@ -273,7 +282,7 @@ def _part_plan(path, fps_out, drop_first, drop_last, max_seconds, keep="start", 
     picks = [lo + x for x in pos]
     lo2 = int(math.floor(min(picks))) if picks else lo
     return {"path": path, "probe": p, "lo": lo2, "kept": hi - lo2, "picks": picks, "seconds": len(picks) / float(fps_out),
-            "rate": float(rate)}
+            "rate": float(rate), "interp": bool(interp)}
 
 
 def _fade(wave, n_in, n_out):
@@ -552,42 +561,211 @@ def _ease(t):
     return 0.5 - 0.5 * math.cos(math.pi * t)
 
 
+INTERP_MIN_DIFF = 0.01   # frame rates closer than this (share) are matched by picking frames, not interpolating
+FLOW_WIDTH = 1280        # optical flow for in-between frames is computed at up to this width
+FLOW_MAX_RESIDUAL = 8.0  # mean grey error (0-255) left after warping one frame onto the other: above it the two are
+                         # not one moving picture (a cut inside the part), so the nearest real frame is used
+                         # (fast motion leaves about 3, cuts 12-50)
+OCCLUSION_PX = 2.0       # px at flow size: where one side's warp misfits by this much more than the other's (its
+                         # sample moves differently from the flow that fetched it: uncovered or covered by a moving
+                         # object), the in-between pixel comes mostly from the other frame
+FLOW_MISFIT_PX = 4.0     # px at flow size: where even the better warp misfits about this much, that area of the
+                         # in-between frame fades to a plain cross-dissolve (motion too fast for the flow there)
+SNAP = 0.02              # a position this close to a real frame takes that frame as it is
+CADENCE_WINDOW = 6       # steps on each side over which a part's own speed is measured (median)
+CADENCE_MIN_MOTION = 1.5 # below this mean grey change (0-255, 160 px wide) the picture is still: timing kept
+CADENCE_MAX_STEP = 2.5   # one step counts as at most this many frames of motion (a cut inside the part)
+CADENCE_HOLD = 0.2       # a step below this share of the part's speed is a held frame (left out, rebuilt)
+
+
+def _cadence_grey(a, w=160):
+    h = max(1, int(round(a.shape[0] * w / a.shape[1])))
+    return np.asarray(Image.fromarray(a).resize((w, h), Image.BOX), np.float32).mean(2)
+
+
+def _cadence(greys):
+    """Where each frame of a part really sits in time, in frames, from how far the picture moves at each step.
+
+    Video models do not always space their frames evenly: Wan 3.0 freezes for two or three frames and then jumps
+    ahead. Measured against the part's own speed around it, a step that moves half as far counts as half a frame, a
+    held frame as none; the total length is kept (first and last frame stay where they are). Still stretches keep
+    their timing, and a part that never holds a frame is left as it is. greys: small grey frames (_cadence_grey).
+    Returns (times, held frames), frame numbers counted from the first of `greys`.
+    """
+    m = len(greys)
+    if m < 4:
+        return list(range(m)), []
+    d = np.array([np.abs(greys[i + 1] - greys[i]).mean() for i in range(m - 1)], np.float64)
+    inc = []
+    for i in range(len(d)):
+        speed = float(np.median(d[max(0, i - CADENCE_WINDOW):i + CADENCE_WINDOW + 1]))
+        inc.append(1.0 if speed < CADENCE_MIN_MOTION else min(float(d[i]) / speed, CADENCE_MAX_STEP))
+    held = [i + 1 for i, x in enumerate(inc) if x < CADENCE_HOLD]
+    if not held:  # evenly spaced: keep every frame as it is
+        return [float(i) for i in range(m)], []
+    total = sum(inc)
+    times, t = [0.0], 0.0
+    for x in inc:
+        t += x * (m - 1) / total
+        times.append(t)
+    times[-1] = float(m - 1)
+    return times, held
+
+
+class _Tween:
+    """In-between frames from optical flow (DIS, both ways) for one part; the flows of a frame pair computed once."""
+    def __init__(self, W, H):
+        try:
+            from . import extend_smooth as es
+        except ImportError:
+            import extend_smooth as es
+        self.cv2 = es.cv2
+        self.ok = self.cv2 is not None
+        self.W, self.H = W, H
+        self.pairs = {}
+        self.used = self.nearest = 0
+        if self.ok:
+            cv2 = self.cv2
+            self.w = min(FLOW_WIDTH, W)
+            self.h = max(8, int(round(H * self.w / W)))
+            self.dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+            self.gx, self.gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+            self.sx, self.sy = np.meshgrid(np.arange(self.w, dtype=np.float32), np.arange(self.h, dtype=np.float32))
+
+    def _grey(self, a):
+        cv2 = self.cv2
+        return cv2.resize(cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), (self.w, self.h), interpolation=cv2.INTER_AREA)
+
+    def _pair(self, a, b):
+        """Both flows a->b and b->a at full size, and whether the flow fails to explain b from a (a cut)."""
+        cv2 = self.cv2
+        ga, gb = self._grey(a), self._grey(b)
+        fab, fba = self.dis.calc(ga, gb, None), self.dis.calc(gb, ga, None)
+        warped = cv2.remap(ga, self.sx + fba[..., 0], self.sy + fba[..., 1], cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_REPLICATE)
+        cut = float(np.abs(warped.astype(np.float32) - gb.astype(np.float32)).mean()) > FLOW_MAX_RESIDUAL
+        s = self.W / self.w
+        return (cv2.resize(fab, (self.W, self.H)) * s, cv2.resize(fba, (self.W, self.H)) * s, fab, fba), cut
+
+    def _err(self, f, t):
+        """Per pixel of the in-between frame: how badly the frame warped along flow f (work size) fits there. The
+        pixel it samples must move with the same flow; where it belongs to another motion (background an object
+        uncovers, or the object's edge) the error is large. Widened a little (edges), at full size."""
+        cv2 = self.cv2
+        src = cv2.remap(f, self.sx - t * f[..., 0], self.sy - t * f[..., 1], cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+        e = t * np.linalg.norm(src - f, axis=2)
+        e = cv2.GaussianBlur(cv2.dilate(e, np.ones((5, 5), np.uint8)), (0, 0), 2.5)
+        return cv2.resize(e, (self.W, self.H))
+
+    def __call__(self, a, b, key, t):
+        if not self.ok:
+            self.nearest += 1
+            return a if t < 0.5 else b
+        if key not in self.pairs:
+            self.pairs = {key: self._pair(a, b)}   # positions only move forward: keep one pair
+        (fab, fba, sab, sba), cut = self.pairs[key]
+        if cut:
+            self.nearest += 1
+            return a if t < 0.5 else b
+        cv2 = self.cv2
+        t = np.float32(t)
+        wa = cv2.remap(a, self.gx - t * fab[..., 0], self.gy - t * fab[..., 1], cv2.INTER_LINEAR,
+                       borderMode=cv2.BORDER_REPLICATE)
+        wb = cv2.remap(b, self.gx - (1 - t) * fba[..., 0], self.gy - (1 - t) * fba[..., 1], cv2.INTER_LINEAR,
+                       borderMode=cv2.BORDER_REPLICATE)
+        # weights (1-t) and t, shifted per pixel toward the side whose warp fits better there, so the
+        # background an object uncovers comes from the frame that shows it (no ghost or smear behind it)
+        ea, eb = self._err(sab, t), self._err(sba, 1 - t)
+        z = np.clip((ea ** 2 - eb ** 2) / OCCLUSION_PX ** 2, -50, 50)
+        k = (1.0 / (1.0 + (t / (1 - t)) * np.exp(z)))[..., None]
+        o = k * wa.astype(np.float32) + (1 - k) * wb.astype(np.float32)
+        # where neither warp fits (motion too fast for the flow there, e.g. a blurred car racing past), a plain
+        # cross-dissolve of the two frames, which reads as motion blur, instead of a misplaced patch
+        c = np.exp(-(np.minimum(ea, eb) / FLOW_MISFIT_PX) ** 2)
+        c = cv2.GaussianBlur(cv2.erode(c, np.ones((6, 6), np.uint8)), (0, 0), 3)[..., None]
+        if float(c.min()) < 0.99:
+            o = c * o + (1 - c) * ((1 - t) * a.astype(np.float32) + t * b.astype(np.float32))
+        self.used += 1
+        return np.clip(o + 0.5, 0, 255).astype(np.uint8)
+
+
+def _sources(plan):
+    """For each planned position: (frame a, frame b, share of the way from a to b).
+
+    Without interpolation: the two frames around the position (blended). With it (plan "interp"): the part's frames
+    are first placed in time by _cadence over the frames in use, so held frames are left out and rebuilt, and an
+    unevenly spaced part plays evenly; parts that never hold a frame keep their own frame times."""
+    want = plan["picks"]
+    if not plan.get("interp"):
+        out = []
+        for x in want:
+            i0, i1 = int(math.floor(x)), int(math.ceil(x))
+            out.append((i0, i1, x - i0))
+        return out
+    lo, hi = plan["lo"], plan["lo"] + plan["kept"]
+    greys = [_cadence_grey(a) for i, a in enumerate(iter_frames(plan["path"])) if lo <= i < hi]
+    times, held = _cadence(greys)
+    plan["held"] = len(held)
+    held = set(held)
+    keep = [i for i in range(len(greys)) if i not in held]
+    kt = [times[i] for i in keep]
+    out, j = [], 0
+    for x in want:
+        p = min(max(x - lo, 0.0), float(len(greys) - 1))
+        while j + 1 < len(keep) and kt[j + 1] <= p + 1e-9:
+            j += 1
+        i0 = keep[j]
+        if j + 1 >= len(keep) or p - kt[j] < SNAP:
+            out.append((lo + i0, lo + i0, 0.0))
+            continue
+        i1 = keep[j + 1]
+        out.append((lo + i0, lo + i1, (p - kt[j]) / max(kt[j + 1] - kt[j], 1e-6)))
+    return out
+
+
 def _part_frames(plan, W, H):
-    """A part's planned frames (matched to the output frame rate), scaled to cover W x H. A fractional pick (a part
-    played at another speed) blends its two neighbouring frames."""
+    """A part's planned frames (matched to the output frame rate), scaled to cover W x H. A fractional pick blends
+    its two neighbouring frames (a part played at another speed); for plan "interp" (frame_interpolation) the part's
+    frames are placed by their real timing (_cadence: held frames rebuilt) and a position between two of them is made
+    from optical flow (_Tween), the nearest real frame only across a cut inside the part."""
     want = plan["picks"]
     if not want:
         return
+    src = _sources(plan)
     need = set()
-    for x in want:
-        need.add(int(math.floor(x))); need.add(int(math.ceil(x)))
+    for i0, i1, w in src:
+        need.add(i0); need.add(i1)
     cache, it_i, last = {}, 0, None
+    tween = _Tween(W, H) if plan.get("interp") else None
+    plan["tween"] = tween
 
-    def ready(x):
-        return int(math.floor(x)) in cache and int(math.ceil(x)) in cache
+    def ready(s):
+        return s[0] in cache and s[1] in cache
 
-    def make(x):
-        i0, i1 = int(math.floor(x)), int(math.ceil(x))
-        w = x - i0
-        if i1 == i0 or w < 0.02:
+    def make(s):
+        i0, i1, w = s
+        if i1 == i0 or w < SNAP:
             return cache[i0]
-        if w > 0.98:
+        if w > 1 - SNAP:
             return cache[i1]
+        if tween is not None:
+            return tween(cache[i0], cache[i1], (i0, i1), w)
         return _dissolve(cache[i0], cache[i1], w)
 
     for i, a in enumerate(iter_frames(plan["path"])):
         if i in need:
             cache[i] = _cover(a, W, H)
-        while it_i < len(want) and ready(want[it_i]):
-            last = make(want[it_i])
+        while it_i < len(src) and ready(src[it_i]):
+            last = make(src[it_i])
             yield last
             it_i += 1
-            lo_next = int(math.floor(want[it_i])) if it_i < len(want) else i + 1
+            lo_next = src[it_i][0] if it_i < len(src) else i + 1
             for k in [k for k in cache if k < lo_next]:
                 cache.pop(k)
-        if it_i >= len(want):
+        if it_i >= len(src):
             return
-    while it_i < len(want) and (last is not None or cache):  # part ended early: hold its last frame
+    while it_i < len(src) and (last is not None or cache):  # part ended early: hold its last frame
         if last is None:
             last = cache[max(cache)]
         yield last
@@ -610,10 +788,19 @@ def _dissolve(a, b, al):
     return np.clip((1 - al) * a.astype(np.float32) + al * b.astype(np.float32) + 0.5, 0, 255).astype(np.uint8)
 
 
+def _plan_info(p):
+    d = {"frames": len(p["picks"]), "seconds": round(p["seconds"], 3), "fps": str(p["probe"]["fps"])}
+    t = p.get("tween")
+    if t is not None:
+        d["in_between"] = {"from_flow": t.used, "nearest_frame (cut inside the part)": t.nearest,
+                           "held_frames_rebuilt": p.get("held", 0)}
+    return d
+
+
 def join_v2(source, out_path, before=(), after=(), before_reversed=False, drop_before_last=0, drop_after_first=0,
             max_seconds=0.0, overlap_before=0.0, overlap_after=0.0, smooth=False, fade=0.08, crf=12, preset="fast",
-            tmp_path=None, match_speed=False):
-    """join() plus two options.
+            tmp_path=None, match_speed=False, interpolate=False):
+    """join() plus these options.
 
     overlap_before / overlap_after (seconds): each part on that side starts (toward the source) with its own copy of
     that many seconds of the piece next to it (Gemini returns its input + the new footage; slice it that much early).
@@ -626,6 +813,8 @@ def join_v2(source, out_path, before=(), after=(), before_reversed=False, drop_b
     where it meets the clip. The rate is limited to SPEED_MIN .. SPEED_MAX and, with max_seconds, by the footage
     there is (a side never gets shorter than max_seconds); overlap copies stay at their own speed. The sound of the
     parts is not retimed.
+    interpolate: a part made at another frame rate than the clip's (24 fps footage in a 30 fps clip) gets its
+    in-between frames from optical flow instead of repeated frames, so it plays as smoothly as the clip.
     """
     from collections import deque
     try:
@@ -655,7 +844,7 @@ def join_v2(source, out_path, before=(), after=(), before_reversed=False, drop_b
             else:
                 df, dl = 0, (drop_before_last if touching else 0)
             plan = _part_plan(path, fps, df, dl, (left + ks) if max_seconds else 0.0, keep="end" if backwards else "start",
-                              rate=rate, hold_start=hs, hold_end=he)
+                              rate=rate, hold_start=hs, hold_end=he, interp=interpolate)
             plans.append(plan)
             if max_seconds:
                 left -= plan["seconds"] - ks
@@ -831,8 +1020,7 @@ def join_v2(source, out_path, before=(), after=(), before_reversed=False, drop_b
     src_at = sum(owns[:si])
     report = {"fps": str(fps), "size": [W, H], "source_frames": sp["frames"], "source_at": src_at,
               "overlap_frames": {"before": Kb, "after": Ka}, "handover": handover, "speed": speed,
-              "before": [{"frames": len(p["picks"]), "seconds": round(p["seconds"], 3)} for p in bplans],
-              "after": [{"frames": len(p["picks"]), "seconds": round(p["seconds"], 3)} for p in aplans]}
+              "before": [_plan_info(p) for p in bplans], "after": [_plan_info(p) for p in aplans]}
     if final_direct:
         report.update(frames=pts, seconds=round(pts / float(fps), 3), audio=has_audio,
                       seams=[x for x in ([src_at] if bplans else []) + ([src_at + sp["frames"]] if aplans else [])])
