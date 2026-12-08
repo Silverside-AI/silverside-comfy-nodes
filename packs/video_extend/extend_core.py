@@ -563,9 +563,12 @@ def _ease(t):
 
 INTERP_MIN_DIFF = 0.01   # frame rates closer than this (share) are matched by picking frames, not interpolating
 FLOW_WIDTH = 1280        # optical flow for in-between frames is computed at up to this width
-FLOW_MAX_RESIDUAL = 8.0  # mean grey error (0-255) left after warping one frame onto the other: above it the two are
-                         # not one moving picture (a cut inside the part), so the nearest real frame is used
-                         # (fast motion leaves about 3, cuts 12-50)
+FLOW_MAX_RESIDUAL = 8.0  # mean grey error (0-255) left after warping one frame onto the other: above it, and when
+                         # the step is also much bigger than the part's own speed around it (CADENCE_MAX_STEP), the
+                         # two are not one moving picture (a cut inside the part), so the nearest real frame is used
+                         # (cuts leave 12-50; moderate motion about 3, but very fast motion such as a spinning dancer
+                         # filmed at 16 fps also leaves 10-27, evenly from step to step, so the residual alone isn't
+                         # enough)
 OCCLUSION_PX = 2.0       # px at flow size: where one side's warp misfits by this much more than the other's (its
                          # sample moves differently from the flow that fetched it: uncovered or covered by a moving
                          # object), the in-between pixel comes mostly from the other frame
@@ -658,14 +661,15 @@ class _Tween:
         e = cv2.GaussianBlur(cv2.dilate(e, np.ones((5, 5), np.uint8)), (0, 0), 2.5)
         return cv2.resize(e, (self.W, self.H))
 
-    def __call__(self, a, b, key, t):
+    def __call__(self, a, b, key, t, jump=True):
+        """jump: the step from a to b is much bigger than the part's speed around it (only then can it be a cut)."""
         if not self.ok:
             self.nearest += 1
             return a if t < 0.5 else b
         if key not in self.pairs:
             self.pairs = {key: self._pair(a, b)}   # positions only move forward: keep one pair
         (fab, fba, sab, sba), cut = self.pairs[key]
-        if cut:
+        if cut and jump:
             self.nearest += 1
             return a if t < 0.5 else b
         cv2 = self.cv2
@@ -701,7 +705,7 @@ def _sources(plan):
         out = []
         for x in want:
             i0, i1 = int(math.floor(x)), int(math.ceil(x))
-            out.append((i0, i1, x - i0))
+            out.append((i0, i1, x - i0, True))
         return out
     lo, hi = plan["lo"], plan["lo"] + plan["kept"]
     greys = [_cadence_grey(a) for i, a in enumerate(iter_frames(plan["path"])) if lo <= i < hi]
@@ -710,6 +714,12 @@ def _sources(plan):
     held = set(held)
     keep = [i for i in range(len(greys)) if i not in held]
     kt = [times[i] for i in keep]
+    # steps between the frames in use; a step can only be a cut when it is much bigger than the speed around it
+    ks = [float(np.abs(greys[keep[j + 1]] - greys[keep[j]]).mean()) for j in range(len(keep) - 1)]
+    jump = []
+    for j, x in enumerate(ks):
+        speed = float(np.median(ks[max(0, j - CADENCE_WINDOW):j + CADENCE_WINDOW + 1]))
+        jump.append(x > CADENCE_MAX_STEP * max(speed, CADENCE_MIN_MOTION))
     out, j = [], 0
     for x in want:
         p = min(max(x - lo, 0.0), float(len(greys) - 1))
@@ -717,10 +727,10 @@ def _sources(plan):
             j += 1
         i0 = keep[j]
         if j + 1 >= len(keep) or p - kt[j] < SNAP:
-            out.append((lo + i0, lo + i0, 0.0))
+            out.append((lo + i0, lo + i0, 0.0, False))
             continue
         i1 = keep[j + 1]
-        out.append((lo + i0, lo + i1, (p - kt[j]) / max(kt[j + 1] - kt[j], 1e-6)))
+        out.append((lo + i0, lo + i1, (p - kt[j]) / max(kt[j + 1] - kt[j], 1e-6), jump[j]))
     return out
 
 
@@ -734,7 +744,7 @@ def _part_frames(plan, W, H):
         return
     src = _sources(plan)
     need = set()
-    for i0, i1, w in src:
+    for i0, i1, w, _ in src:
         need.add(i0); need.add(i1)
     cache, it_i, last = {}, 0, None
     tween = _Tween(W, H) if plan.get("interp") else None
@@ -744,13 +754,13 @@ def _part_frames(plan, W, H):
         return s[0] in cache and s[1] in cache
 
     def make(s):
-        i0, i1, w = s
+        i0, i1, w, jump = s
         if i1 == i0 or w < SNAP:
             return cache[i0]
         if w > 1 - SNAP:
             return cache[i1]
         if tween is not None:
-            return tween(cache[i0], cache[i1], (i0, i1), w)
+            return tween(cache[i0], cache[i1], (i0, i1), w, jump)
         return _dissolve(cache[i0], cache[i1], w)
 
     for i, a in enumerate(iter_frames(plan["path"])):
