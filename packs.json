@@ -42,7 +42,7 @@
  },
  "video_trimmer": {
   "from": "nastyakolykhan-sudo/ComfyUI-VideoTrimmer",
-  "commit": "1c80a6f",
+  "commit": "27a0db6",
   "web": [
    "video_trimmer.js"
   ]
