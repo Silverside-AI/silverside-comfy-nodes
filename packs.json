@@ -1,7 +1,7 @@
 {
  "automatte": {
   "from": "nastyakolykhan-sudo/ComfyUI-AutoMatte",
-  "commit": "50ae2fc",
+  "commit": "10d7288",
   "note": "only the nodes in automatte_allowlist.json are registered",
   "web": []
  },
