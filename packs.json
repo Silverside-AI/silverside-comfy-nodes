@@ -48,7 +48,7 @@
   ]
  },
  "cosmos_inverse_renderer": {
-  "from": "nastyakolykhan-sudo/ComfyUI-CosmosInverseRenderer",
+  "from": "Silverside-AI/ComfyUI-CosmosInverseRenderer",
   "commit": "62dc667",
   "web": []
  }
