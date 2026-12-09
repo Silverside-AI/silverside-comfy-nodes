@@ -46,5 +46,10 @@
   "web": [
    "video_trimmer.js"
   ]
+ },
+ "cosmos_inverse_renderer": {
+  "from": "nastyakolykhan-sudo/ComfyUI-CosmosInverseRenderer",
+  "commit": "62dc667",
+  "web": []
  }
 }

@@ -1,11 +1,12 @@
 # Silverside Comfy Nodes
 
-Silverside's custom ComfyUI nodes, as one pack (82 nodes). This repository is public so ComfyUI builds can install
+Silverside's custom ComfyUI nodes, as one pack (85 nodes). This repository is public so ComfyUI builds can install
 it from git. It holds node code only: no workflows, examples, manuals or test harnesses. Those stay private.
 
 | Part (`packs/`) | Nodes | From |
 |---|---|---|
 | `automatte` | 10: soft subject mattes, depth, material passes, edges | ComfyUI-AutoMatte @ cfee3fd |
+| `cosmos_inverse_renderer` | 3: NVIDIA Cosmos DiffusionRenderer inverse G-buffers (base colour, metallic, roughness, normal, depth; weights under the NVIDIA Open Model License, not included), guided temporal smoothing | ComfyUI-CosmosInverseRenderer @ 62dc667 |
 | `image_finish` | 3: grain, brightness and colour, optional image | ComfyUI-ImageFinish @ 9ca928f |
 | `mask_aspect_crop` | 4: image reframe and composite, crop by mask to aspect, optional image | ComfyUI-MaskAspectCrop @ 1752d49 |
 | `photo_projection_3d` | 2: project a photo onto a 3D model, extra views | ComfyUI-PhotoProjection3D @ bb3e8c2 |
