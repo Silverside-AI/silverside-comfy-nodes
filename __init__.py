@@ -17,7 +17,7 @@ import os
 log = logging.getLogger("silverside_comfy_nodes")
 HERE = os.path.dirname(os.path.abspath(__file__))
 PARTS = ["automatte", "cosmos_inverse_renderer", "image_finish", "mask_aspect_crop", "photo_projection_3d",
-         "product_label_refinement", "video_extend", "video_reframe", "video_trimmer"]
+         "product_label_refinement", "storyboard", "video_extend", "video_reframe", "video_trimmer"]
 
 with open(os.path.join(HERE, "packs", "automatte_allowlist.json")) as f:
     AUTOMATTE_ALLOW = set(json.load(f))
