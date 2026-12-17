@@ -51,5 +51,10 @@
   "from": "Silverside-AI/ComfyUI-CosmosInverseRenderer",
   "commit": "62dc667",
   "web": []
+ },
+ "storyboard": {
+  "from": "Silverside-AI/silverside-comfy-nodes (developed here, no source repo)",
+  "commit": "-",
+  "web": []
  }
 }
