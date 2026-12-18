@@ -79,6 +79,30 @@ def _match_paragraph(paras, quote, start):
     return None
 
 
+SUPER_MARK_RE = re.compile(r"\b(?:supers?|super\s*\d+|title card|end card|end super|on[- ]screen(?: text)?|text on screen)"
+                           r"\s*[:\-–—]", re.I)
+
+
+def _resplit_flat(text, notes):
+    """A script that arrived as one line (its line breaks lost on the way): cut it back into paragraphs where the
+    language model's notes say paragraphs open, and before every SUPER line."""
+    cuts, pos = {0}, 0
+    for raw in (notes or "").splitlines():
+        if "|" not in raw:
+            continue
+        words = re.findall(r"\w+", raw.split("|", 1)[1])[:6]
+        if not words:
+            continue
+        m = re.compile(r"\W+".join(map(re.escape, words)), re.I).search(text, pos) or \
+            re.compile(r"\W+".join(map(re.escape, words)), re.I).search(text)
+        if m:
+            cuts.add(m.start()); pos = m.end()
+    cuts |= {m.start() for m in SUPER_MARK_RE.finditer(text)}
+    edges = sorted(cuts) + [len(text)]
+    paras = [text[a:b].strip() for a, b in zip(edges, edges[1:])]
+    return [p for p in paras if p] or [text]
+
+
 def read_notes(script, notes, video_prompt=""):
     """What the sheet needs, from the script and the language model's sheet notes, one line each:
         Title: <the script's own title; empty when it has none>
@@ -86,6 +110,8 @@ def read_notes(script, notes, video_prompt=""):
         hide | <opening words of a paragraph left off the sheet>     (none | ... = shown, no shot)
     Each shot's times come from the video prompt's "[a-bs]" lines, so detected shots can be matched to them."""
     paras = split_paragraphs(script)
+    if len(paras) == 1 and "\n" not in (script or "").strip():
+        paras = _resplit_flat(paras[0], notes)
     title, shot_para, hidden, last = "", {}, set(), 0
     for raw in (notes or "").splitlines():
         line = raw.strip().strip("`*").strip()
@@ -112,6 +138,8 @@ def read_notes(script, notes, video_prompt=""):
                 title = m.group("t").strip()
                 break
     hidden |= {i for i, p in enumerate(paras) if TITLE_LINE_RE.match(p)}
+    if len(hidden) >= len(paras):  # never leave the script column empty
+        hidden = set()
     times = shot_times(video_prompt)
     shots = []
     for n in range(1, max(list(shot_para) + [len(times), 0]) + 1):
